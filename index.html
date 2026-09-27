@@ -21,6 +21,8 @@
   input::placeholder,textarea::placeholder{color:#b3b0a3}
   .footgrid{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:22px;align-items:start}
   @media (max-width:900px){.footgrid{grid-template-columns:1fr}}
+  .footlog-row{display:grid;grid-template-columns:118px 74px minmax(0,1fr) 22px;gap:10px;align-items:start}
+  @media (max-width:640px){.footlog-row{grid-template-columns:118px minmax(0,1fr) 22px;gap:8px}.footlog-row>.fl-body{grid-column:1 / -1;grid-row:2}}
 </style>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>(function(){function ld(u,cb){var e=document.createElement('script');e.src=u;e.async=true;e.onload=cb||null;document.head.appendChild(e);}
@@ -404,6 +406,8 @@ ld('https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js',function(){ld
             </div>
             <div>{{ footViews }}</div>
           </div>
+          <div style="font:700 9px/1 'Space Mono',monospace;letter-spacing:.16em;color:#E10600;text-transform:uppercase;margin:20px 0 10px;display:flex;justify-content:space-between"><span>FOOT LOG</span><span style="color:#8A8780">足部日志 · 按日期看变化</span></div>
+          <div>{{ footLog }}</div>
         </div>
       </div>
     </sc-if>
@@ -537,6 +541,17 @@ const FOOT_BANDS = ['heel', 'mid', 'fore', 'toes'];
 const FOOT_BAND_ZH = { heel: '后跟', mid: '中足', fore: '前掌', toes: '脚趾' };
 const FOOT_SURF = ['sole', 'top', 'medial', 'lateral'];
 const FOOT_LEN = 26;
+const FOOT_SURF_ZH = { sole: '底', top: '上面', medial: '内侧', lateral: '外侧' };
+function footToday() { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+function footNewId() { return 'e' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5); }
+// which zones an entry marked, per mode: [{ m, parts: ['L 外侧·前掌', ...] }]
+function footEntrySummary(zones) {
+  const out = { bad: [], pain: [], good: [] };
+  if (zones) FOOT_KEYS.forEach(k => FOOT_SURF.forEach(sf => FOOT_BANDS.forEach(b => {
+    const r = footPickZone(zones[k] && zones[k][sf] && zones[k][sf][b]); if (r) out[r.m].push(k + ' ' + FOOT_SURF_ZH[sf] + '·' + FOOT_BAND_ZH[b]);
+  })));
+  return ['pain', 'bad', 'good'].filter(m => out[m].length).map(m => ({ m, parts: out[m] }));
+}
 
 function lerpKeys(t, keys) {
   if (t <= keys[0][0]) return keys[0][1];
@@ -683,8 +698,11 @@ class FootMap {
     this.model = model || null;
     // v1 marks held one foot: the real right foot (ms 1) or the old parametric foot (ms -1, a left foot).
     // Both were drawn in that foot's own frame, which is exactly each foot's local frame here.
+    // v3: dated entries, each with its own strokes and a note. v1/v2 strokes become one entry.
     const legacy = marks && marks.ms === 1 ? 'R' : 'L';
-    this.strokes = ((marks && marks.strokes) || []).map(st => Object.assign({ f: legacy }, st));
+    if (marks && marks.v === 3) this.entries = (marks.entries || []).map(e => ({ id: e.id || footNewId(), date: e.date || '', note: e.note || '', strokes: (e.strokes || []).map(st => Object.assign({}, st)), zones: e.zones || null }));
+    else { const old = ((marks && marks.strokes) || []).map(st => Object.assign({ f: legacy }, st)); this.entries = old.length ? [{ id: footNewId(), date: footToday(), note: '', strokes: old, zones: null }] : []; }
+    this.sel = 'all'; this.strokes = [];
     const W = host.clientWidth || 600, H = host.clientHeight || 400;
     this.renderer = new T.WebGLRenderer({ antialias: true, alpha: true });
     this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
@@ -724,8 +742,11 @@ class FootMap {
     el.addEventListener('pointerdown', this._down); el.addEventListener('pointermove', this._move);
     window.addEventListener('pointerup', this._up);
     el.style.touchAction = 'none'; el.style.cursor = 'grab';
-    this.snapped = this.replay();
-    if (this.strokes.length) this.emit();   // refresh zones for these meshes (and persist any migration/snap)
+    // refresh each entry's zones on these meshes (and persist any migration/snap), then show them all
+    this.snapped = 0;
+    this.entries.forEach(e => { this.resetColors(); this.snapped += this.replay(e.strokes); e.zones = this.zones(); });
+    this.show('all');
+    if (this.entries.length && (!(marks && marks.v === 3) || this.snapped)) this.emit(true);
     this._ro = new ResizeObserver(() => this.resize()); this._ro.observe(host);
     this.alive = true; this.loop();
   }
@@ -783,9 +804,9 @@ class FootMap {
     return best;
   }
   // strokes drawn on a different mesh can sit just off this surface; pull those onto the nearest point
-  replay() {
-    this.resetColors(); let snapped = 0;
-    this.strokes.forEach(st => {
+  replay(list) {
+    let snapped = 0;
+    list.forEach(st => {
       if (!this.feet[st.f]) return;
       if (this.applyStroke(st) === 0) {
         const pos = this.feet[st.f].geo.getAttribute('position'), k = this.nearestVertex(st.f, st.x, st.y, st.z);
@@ -795,10 +816,27 @@ class FootMap {
     return snapped;
   }
   zones() { const z = {}; FOOT_KEYS.forEach(k => { z[k] = footZoneStats(this.feet[k]); }); return z; }
-  counts() { const n = { L: 0, R: 0 }; this.strokes.forEach(st => { if (n[st.f] != null) n[st.f]++; }); return n; }
+  counts(list) { const n = { L: 0, R: 0 }; (list || this.shownStrokes()).forEach(st => { if (n[st.f] != null) n[st.f]++; }); return n; }
+  sorted() { return this.entries.map((e, i) => [e, i]).sort((a, b) => (a[0].date || '').localeCompare(b[0].date || '') || a[1] - b[1]).map(x => x[0]); }
+  entry(id) { return this.entries.find(e => e.id === id) || null; }
+  shownStrokes() { return this.sel === 'all' ? [].concat(...this.sorted().map(e => e.strokes)) : this.strokes; }
+  // 'all' overlays every entry in date order (read-only); an entry id shows just that entry, editable
+  show(sel) {
+    const e = sel === 'all' ? null : this.entry(sel);
+    this.sel = e ? e.id : 'all'; this.strokes = e ? e.strokes : [];
+    this.resetColors(); this.replay(this.shownStrokes());
+  }
+  newEntry(date) { const e = { id: footNewId(), date: date || footToday(), note: '', strokes: [], zones: null }; this.entries.push(e); this.show(e.id); this.emit(true); return e; }
+  deleteEntry(id) { this.entries = this.entries.filter(e => e.id !== id); this.show(this.sel === id ? 'all' : this.sel); this.emit(true); }
+  setEntry(id, patch) { const e = this.entry(id); if (!e) return; Object.assign(e, patch); if (this.sel === 'all' && patch.date != null) this.show('all'); this.emit(true); }
   outlines() { return { L: this.feet.L.outline, R: this.feet.R.outline }; }
   signs() { return { L: this.feet.L.medialSign, R: this.feet.R.medialSign }; }
-  emit() { clearTimeout(this._emitT); this._emitT = setTimeout(() => { this.onChange && this.onChange({ v: 2, strokes: this.strokes.slice(), zones: this.zones() }); }, 120); }
+  payload() { return { v: 3, entries: this.entries.map(e => ({ id: e.id, date: e.date, note: e.note, strokes: e.strokes.slice(), zones: e.zones })) }; }
+  emit(now) {
+    clearTimeout(this._emitT);
+    const go = () => { const e = this.sel === 'all' ? null : this.entry(this.sel); if (e) e.zones = this.zones(); this.onChange && this.onChange(this.payload()); };
+    if (now) go(); else this._emitT = setTimeout(go, 120);
+  }
   hit(e) {
     const r = this.renderer.domElement.getBoundingClientRect();
     this.ptr.x = ((e.clientX - r.left) / r.width) * 2 - 1; this.ptr.y = -((e.clientY - r.top) / r.height) * 2 + 1;
@@ -808,11 +846,11 @@ class FootMap {
   }
   paintAt(e) { const h = this.hit(e); if (h) this.paintPoint(h.foot, h.p.x, h.p.y, h.p.z); }
   paintPoint(fk, x, y, z) { const st = { f: fk, x: +x.toFixed(2), y: +y.toFixed(2), z: +z.toFixed(2), r: this.size, m: this.mode }; if (!this.applyStroke(st)) return; this.strokes.push(st); this.emit(); }
-  onDown(e) { if (this.mode === 'view' || e.button !== 0) return; this.painting = true; this.paintAt(e); e.preventDefault(); }
+  onDown(e) { if (this.mode === 'view' || this.sel === 'all' || e.button !== 0) return; this.painting = true; this.paintAt(e); e.preventDefault(); }
   onMove(e) { if (!this.painting || this.mode === 'view') return; this.paintAt(e); }
   setMode(m) { this.mode = m; if (this.controls) this.controls.enabled = (m === 'view'); this.renderer.domElement.style.cursor = m === 'view' ? 'grab' : 'crosshair'; }
   setSize(s) { this.size = s; }
-  clear() { this.strokes = []; this.resetColors(); this.emit(); }
+  clear() { const e = this.entry(this.sel); if (!e) return; e.strokes = []; this.show(e.id); this.emit(true); }
   resize() { const W = this.host.clientWidth, H = this.host.clientHeight; if (!W || !H) return; this.renderer.setSize(W, H); this.camera.aspect = W / H; this.camera.updateProjectionMatrix(); }
   placeLabels() {
     const W = this.host.clientWidth, H = this.host.clientHeight, v = this._tmp;
@@ -967,9 +1005,21 @@ class Component extends DCLogic {
   }
   componentDidUpdate() { this.syncFoot(); }
   componentWillUnmount() { clearTimeout(this._footRetry); if (this.foot) { this.foot.dispose(); this.foot = null; } }
-  setFootMode(m) { this.setState({ footMode: m }); }
+  // picking a brush while looking at ALL starts today's entry; erase goes to the latest entry
+  setFootMode(m) {
+    const fm = this.foot;
+    if (fm && m !== 'view' && fm.sel === 'all') {
+      if (m === 'erase') { const last = fm.sorted().slice(-1)[0]; if (!last) return; fm.show(last.id); }
+      else fm.newEntry(footToday());
+    }
+    this.setState({ footMode: m });
+  }
+  showFootEntry(id) { if (!this.foot) return; this.foot.show(id); this.setState({ footMode: 'view' }); }
+  newFootEntry() { if (!this.foot) return; this.foot.newEntry(footToday()); this.forceUpdate(); }
+  setFootEntry(id, patch) { if (this.foot) this.foot.setEntry(id, patch); }
+  deleteFootEntry(id) { if (!this.foot) return; const e = this.foot.entry(id); if (e && e.strokes.length && !window.confirm('删除 ' + (e.date || '这条') + ' 的足部记录？')) return; this.foot.deleteEntry(id); this.setState({ footMode: 'view' }); }
   setFootSize(sz) { this.setState({ footSize: sz }); }
-  clearFoot() { if (this.foot) this.foot.clear(); else this.setForm('footMarks', null); }
+  clearFoot() { if (this.foot) this.foot.clear(); }
 
   statusColor(s) { return ({ 'Roster': '#E10600', 'Back-up': '#8E8E93', 'Sold / Return': '#C9A227', 'Out': '#46464A', 'Pilot': '#4E93A6' })[s] || '#8E8E93'; }
   scaleColor(pct) { const t = Math.max(0, Math.min(1, (pct || 0) / 100)); const r = Math.round(255 - 30 * t), g = Math.round(204 - 198 * t); return `rgb(${r},${g},0)`; }
@@ -1075,7 +1125,7 @@ class Component extends DCLogic {
       price: this.num(f.price), unitPrice: d.unitPrice, size: f.size || '', value: d.value,
       prefBefore: this.num(f.prefBefore), prefAfter: this.num(f.prefAfter), useRate: d.useRate,
       emotion: this.num(f.emotion), appearance: this.num(f.appearance),
-      footMarks: (f.footMarks && f.footMarks.strokes && f.footMarks.strokes.length) ? f.footMarks : null,
+      footMarks: (f.footMarks && ((f.footMarks.entries && f.footMarks.entries.length) || (f.footMarks.strokes && f.footMarks.strokes.length))) ? f.footMarks : null,
     };
     this.axisKeys.forEach(k => shoe[k] = this.num(f[k]));
     if (this.state.saving) return;
@@ -1465,16 +1515,41 @@ class Component extends DCLogic {
       h('span', { key: 'sp', style: { width: 8 } }),
       ...[[0.9, 'S'], [1.5, 'M'], [2.4, 'L']].map(([v, l]) => btn(l, Math.abs(fs - v) < 0.01, '#1B1B18', () => this.setFootSize(v), { padding: '6px 9px' })),
       h('span', { key: 'sp2', style: { flex: 1 } }),
-      btn('清除 CLEAR', false, '#E10600', () => this.clearFoot(), { color: '#E10600', borderColor: 'rgba(225,6,0,.45)', background: 'transparent' }),
-    ]);
-    const zones2 = (F.footMarks && F.footMarks.v === 2) ? F.footMarks.zones : null;
-    const footViews = footViewsSvg(h, zones2, this.foot ? this.foot.outlines() : null, this.foot ? this.foot.signs() : null);
-    const fc = this.foot ? this.foot.counts() : { L: 0, R: 0 };
+      (this.foot && this.foot.sel !== 'all') ? btn('清空本次 CLEAR', false, '#E10600', () => this.clearFoot(), { color: '#E10600', borderColor: 'rgba(225,6,0,.45)', background: 'transparent' }) : null,
+    ].filter(Boolean));
+    const FT = this.foot, fsel = FT ? FT.sel : 'all', fcur = FT && fsel !== 'all' ? FT.entry(fsel) : null;
+    const footViews = footViewsSvg(h, FT && FT.shownStrokes().length ? FT.zones() : null, FT ? FT.outlines() : null, FT ? FT.signs() : null);
+    const fc = FT ? FT.counts() : { L: 0, R: 0 };
     const footStrokes = fc.L + fc.R;
-    const footWhich = this.foot ? ((this.foot.model ? '真实足部模型' : '简化足部模型') + ' · 左右双脚') : '';
+    const footWhich = !FT ? '' : fcur ? '正在编辑 ' + (fcur.date || '未注明日期') + ' 的记录' : (FT.entries.length ? '全部 ' + FT.entries.length + ' 次记录叠加 · 选画笔会新建今天的记录' : '还没有记录 · 选一支画笔就会新建今天的记录');
+    // FOOT LOG: one row per dated entry, newest first; click a row to see just that day
+    const mono = "'Space Mono', monospace";
+    const chip = (m, text, k) => h('span', { key: k, style: { display: 'inline-block', padding: '2px 6px', borderRadius: 4, marginRight: 4, marginBottom: 3, font: '700 8px/1.3 ' + mono, color: '#fff', background: FOOT_MODES[m].css } }, text);
+    const logRows = FT ? FT.sorted().slice().reverse().map(e => {
+      const on = e.id === fsel, n = FT.counts(e.strokes), summ = footEntrySummary(e.zones);
+      const stop = ev => ev.stopPropagation();
+      return h('div', { key: e.id, className: 'footlog-row', onClick: () => this.showFootEntry(on ? 'all' : e.id), style: { padding: '9px 10px', borderRadius: 7, cursor: 'pointer', marginBottom: 5, background: on ? '#16160F' : '#F4F2EC', border: '1px solid ' + (on ? '#16160F' : 'rgba(0,0,0,.1)') } }, [
+        h('input', { key: 'd', type: 'date', value: e.date || '', onClick: stop, onChange: ev => this.setFootEntry(e.id, { date: ev.target.value }), style: { width: '100%', boxSizing: 'border-box', background: on ? '#26241d' : '#fff', color: on ? '#EBEBE9' : '#1B1B18', border: '1px solid rgba(0,0,0,.15)', borderRadius: 5, padding: '4px 5px', font: '700 10px/1.2 ' + mono, colorScheme: on ? 'dark' : 'light' } }),
+        h('div', { key: 'n', style: { font: '700 9px/1.6 ' + mono, color: on ? '#cfcdbf' : '#8A8780', letterSpacing: '.05em' } }, 'L ' + n.L + ' · R ' + n.R + ' 笔'),
+        h('div', { key: 'b', className: 'fl-body', style: { minWidth: 0 } }, [
+          h('div', { key: 'c' }, summ.length ? [].concat(...summ.map(g => g.parts.map((t, i) => chip(g.m, FOOT_MODES[g.m].zh + ' ' + t, g.m + i)))) : h('span', { style: { font: '400 8.5px/1.6 ' + mono, color: on ? '#8A8780' : '#A9A69C' } }, n.L + n.R ? '标注太小，没落到任何区域' : '还没有笔画')),
+          h('input', { key: 't', type: 'text', value: e.note || '', placeholder: '这次的笔画指什么？比如：打完全场，右脚跟被鞋垫边缘磨…', onClick: stop, onChange: ev => this.setFootEntry(e.id, { note: ev.target.value }), style: { width: '100%', boxSizing: 'border-box', marginTop: 4, background: on ? '#26241d' : '#fff', color: on ? '#EBEBE9' : '#1B1B18', border: '1px solid rgba(0,0,0,.15)', borderRadius: 5, padding: '6px 8px', font: "400 12px/1.4 'Noto Sans SC', sans-serif", outline: 'none' } }),
+        ]),
+        h('div', { key: 'x', title: '删除这条记录', onClick: ev => { stop(ev); this.deleteFootEntry(e.id); }, style: { font: '700 13px/1 ' + mono, color: '#E10600', cursor: 'pointer', textAlign: 'center', paddingTop: 4 } }, '×'),
+      ]);
+    }) : [];
+    const footLog = h('div', null, [
+      h('div', { key: 'hd', style: { display: 'flex', gap: 6, alignItems: 'center', marginBottom: 9 } }, [
+        btn('ALL 全部叠加', fsel === 'all', '#1B1B18', () => this.showFootEntry('all')),
+        btn('+ 新记录 NEW ENTRY', false, '#1B1B18', () => this.newFootEntry(), { color: '#1B1B18' }),
+        h('span', { key: 'sp', style: { flex: 1 } }),
+        h('span', { key: 'tip', style: { font: '400 8px/1.3 ' + mono, color: '#8A8780' } }, '点一行只看那一天 · 再点回到全部'),
+      ]),
+      logRows.length ? h('div', { key: 'rows' }, logRows) : h('div', { key: 'empty', style: { font: '400 9px/1.6 ' + mono, color: '#A9A69C', padding: '8px 2px' } }, '还没有足部记录。每次穿完选一支画笔涂一下，就会按日期记在这里。'),
+    ]);
     const footCount = footStrokes ? '   |   L ' + fc.L + ' 笔 · R ' + fc.R + ' 笔' : '';
     const footHint = (FOOT_MODEL.status === 'loading' || FOOT_MODEL.status === 'idle') ? '加载足部模型… loading foot model'
-      : (fm === 'view' ? footWhich + '   |   拖动旋转 · 滚轮缩放 · 选一支画笔开始标注' : fm === 'erase' ? '在脚上拖动擦掉标注 · 切回 VIEW 可旋转' : '在脚上拖动涂画「' + FOOT_MODES[fm].zh + '」 · 切回 VIEW 可旋转') + footCount;
+      : (fm === 'view' ? footWhich + '   |   拖动旋转 · 滚轮缩放' : fm === 'erase' ? '在脚上拖动擦掉标注 · 切回 VIEW 可旋转' : '在脚上拖动涂画「' + FOOT_MODES[fm].zh + '」 · 切回 VIEW 可旋转') + footCount;
 
     const pf = {}; (this.axisKeys || []).forEach(k => pf[k] = +(F[k]) || 0);
 
@@ -1503,7 +1578,7 @@ class Component extends DCLogic {
       openAdd: () => this.openAdd(), cancelForm: () => this.cancelForm(), commitForm: () => this.commitForm(), deleteShoe: () => this.deleteShoe(),
       statusRow, courtRow, formAxes, loveAxes, radarForm: this.makeRadar(pf, 220, { labels: true }),
       dLove: d.love != null ? d.love.toFixed(2) : '–',
-      footControls, footViews, footHint,
+      footControls, footViews, footHint, footLog,
       footUnsaved: this.footCols === false, loveUnsaved: this.loveCols === false,
       fName: F.name || '', fSize: F.size || '', fDate: F.purchaseDate || '', fPrice: F.price || '', fWeight: F.weight || '',
       fGym: F.gym || '', fIndoor: F.indoorHrs || '', fOutdoor: F.outdoorHrs || '', fGames: F.games || '',
