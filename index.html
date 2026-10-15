@@ -220,7 +220,10 @@ ld('https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js',function(){ld
               <div style="font:400 9px/1 'Space Mono',monospace;letter-spacing:.14em;color:#8A8780;margin-top:4px">{{ formSubtitle }}</div>
             </div>
           </div>
-          <div style="display:flex;align-items:center;gap:8px">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <sc-if value="{{ isEditing }}" hint-placeholder-val="{{ false }}">
+              <button type="button" onClick="{{ duplicateShoe }}" disabled="{{ isSaving }}" title="Create a new pair from these details" style="cursor:pointer;padding:10px 14px;border-radius:8px;background:#26241d;border:1px solid rgba(255,255,255,.25);color:#EBEBE9;font:700 10px/1 'Space Mono',monospace;letter-spacing:.06em" style-active="transform:translateY(1px)">DUPLICATE 复制</button>
+            </sc-if>
             <sc-if value="{{ isEditing }}" hint-placeholder-val="{{ false }}">
               <div onClick="{{ deleteShoe }}" style="cursor:pointer;padding:10px 14px;border-radius:8px;background:#26241d;border:1px solid rgba(225,6,0,.5);color:#E10600;font:700 10px/1 'Space Mono',monospace;letter-spacing:.06em" style-active="transform:translateY(1px)">DELETE 删除</div>
             </sc-if>
@@ -238,7 +241,7 @@ ld('https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js',function(){ld
 
               <div style="margin-bottom:11px">
                 <label style="font:700 8px/1 'Space Mono',monospace;letter-spacing:.12em;color:#8A8780;text-transform:uppercase;margin-bottom:5px;display:block">Name 名称</label>
-                <input value="{{ fName }}" onChange="{{ onName }}" placeholder="e.g. Kobe VI Dodger" style="width:100%;box-sizing:border-box;background:#F3F3F1;border:1px solid rgba(0,0,0,.18);border-radius:6px;padding:8px 10px;font:400 12px/1.2 'Space Mono',monospace;color:#1B1B18;outline:none" style-focus="border-color:#E10600">
+                <input id="shoe-name" value="{{ fName }}" onChange="{{ onName }}" placeholder="e.g. Kobe VI Dodger" style="width:100%;box-sizing:border-box;background:#F3F3F1;border:1px solid rgba(0,0,0,.18);border-radius:6px;padding:8px 10px;font:400 12px/1.2 'Space Mono',monospace;color:#1B1B18;outline:none" style-focus="border-color:#E10600">
               </div>
 
               <div style="margin-bottom:11px">
@@ -1047,8 +1050,20 @@ class Component extends DCLogic {
     return f;
   }
 
-  openAdd() { this.setState({ view: 'form', editingId: null, form: this.blankForm(), activeAxis: null }); }
-  openEdit(id) { const s = this.state.data.find(x => x.id === id); this.setState({ view: 'form', editingId: id, form: this.formFromShoe(s), activeAxis: null }); }
+  openAdd() { this.setState({ view: 'form', editingId: null, duplicating: false, form: this.blankForm(), activeAxis: null }); }
+  openEdit(id) { const s = this.state.data.find(x => x.id === id); this.setState({ view: 'form', editingId: id, duplicating: false, form: this.formFromShoe(s), activeAxis: null }); }
+  duplicateShoe() {
+    if (this.state.saving || this.state.editingId == null) return;
+    // Copy the current draft, but start the new pair with no purchase or wear history.
+    const form = Object.assign({}, this.state.form, {
+      name: ((this.state.form.name || '').trim() || 'Unnamed') + ' (copy)',
+      purchaseDate: '', gym: '', indoorHrs: '', outdoorHrs: '', games: '', pointsLog: '', footMarks: null,
+    });
+    this.setState({ view: 'form', editingId: null, duplicating: true, form, activeAxis: null, footMode: 'view', expandedId: null }, () => {
+      const input = document.getElementById('shoe-name');
+      if (input) { input.focus(); input.select(); }
+    });
+  }
   cancelForm() { this.setState({ view: 'grid', editingId: null }); }
   setForm(k, v) { this.setState(st => ({ form: Object.assign({}, st.form, { [k]: v }) })); }
   setRating(k, v) { this.setState(st => { const cur = +(st.form[k]) || 0; const nv = v === cur ? v - 1 : v; return { activeAxis: k, form: Object.assign({}, st.form, { [k]: String(Math.max(0, nv)) }) }; }); }
@@ -1572,10 +1587,11 @@ class Component extends DCLogic {
       closeExpand: () => this.closeExpand(), stopProp: (e) => e.stopPropagation(),
       logout: () => this.logout(),
       isEditing: this.state.editingId != null,
-      formTitle: this.state.editingId != null ? 'EDIT ENTRY 修改' : 'ADD ENTRY 添加',
-      formSubtitle: this.state.editingId != null ? (F.name || '') : '新建一双球鞋 / new pair',
+      formTitle: this.state.editingId != null ? 'EDIT ENTRY 修改' : this.state.duplicating ? 'DUPLICATE ENTRY 复制' : 'ADD ENTRY 添加',
+      formSubtitle: this.state.editingId != null ? (F.name || '') : this.state.duplicating ? '修改名称 / 配色后保存 · Rename for the new colourway, then save' : '新建一双球鞋 / new pair',
+      isSaving: this.state.saving,
       saveLabel: this.state.saving ? 'SAVING 保存中…' : 'SAVE 保存',
-      openAdd: () => this.openAdd(), cancelForm: () => this.cancelForm(), commitForm: () => this.commitForm(), deleteShoe: () => this.deleteShoe(),
+      openAdd: () => this.openAdd(), cancelForm: () => this.cancelForm(), commitForm: () => this.commitForm(), deleteShoe: () => this.deleteShoe(), duplicateShoe: () => this.duplicateShoe(),
       statusRow, courtRow, formAxes, loveAxes, radarForm: this.makeRadar(pf, 220, { labels: true }),
       dLove: d.love != null ? d.love.toFixed(2) : '–',
       footControls, footViews, footHint, footLog,
